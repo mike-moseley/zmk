@@ -74,6 +74,15 @@ static const struct gpio_dt_spec detect_gpio = GPIO_DT_SPEC_INST_GET(0, detect_g
 
 #endif
 
+#define HAS_POWER_DETECT_GPIO (HAS_DETECT_GPIO && DT_INST_NODE_HAS_PROP(0, power_detect_gpios))
+
+#if HAS_POWER_DETECT_GPIO
+
+static const struct gpio_dt_spec power_detect_gpio =
+    GPIO_DT_SPEC_INST_GET(0, power_detect_gpios);
+
+#endif
+
 #else
 
 #error                                                                                             \
@@ -299,6 +308,9 @@ static void send_pending_tx_work_cb(struct k_work *work) {
 static void notify_transport_status(void);
 
 static struct gpio_callback detect_callback;
+#if HAS_POWER_DETECT_GPIO
+static struct gpio_callback power_detect_callback;
+#endif
 
 static void notify_status_work_cb(struct k_work *_work) { notify_transport_status(); }
 
@@ -307,6 +319,25 @@ static K_WORK_DEFINE(notify_status_work, notify_status_work_cb);
 static void detect_pin_irq_callback_handler(const struct device *port, struct gpio_callback *cb,
                                             const gpio_port_pins_t pin) {
     k_work_submit(&notify_status_work);
+}
+
+static int setup_detect_pin(const struct gpio_dt_spec *spec, struct gpio_callback *cb) {
+    gpio_pin_configure_dt(spec, GPIO_INPUT);
+
+    gpio_init_callback(cb, detect_pin_irq_callback_handler, BIT(spec->pin));
+    int err = gpio_add_callback(spec->port, cb);
+    if (err) {
+        LOG_ERR("Error adding the callback to the detect pin: %i", err);
+        return err;
+    }
+
+    err = gpio_pin_interrupt_configure_dt(spec, GPIO_INT_EDGE_BOTH);
+    if (err < 0) {
+        LOG_WRN("Failed to so configure interrupt for detection pin (%d)", err);
+        return err;
+    }
+
+    return 0;
 }
 
 #endif
@@ -360,20 +391,16 @@ static int zmk_split_wired_central_init(void) {
 
 #if HAS_DETECT_GPIO
 
-    gpio_pin_configure_dt(&detect_gpio, GPIO_INPUT);
-
-    gpio_init_callback(&detect_callback, detect_pin_irq_callback_handler, BIT(detect_gpio.pin));
-    int err = gpio_add_callback(detect_gpio.port, &detect_callback);
+    int err = setup_detect_pin(&detect_gpio, &detect_callback);
     if (err) {
-        LOG_ERR("Error adding the callback to the detect pin: %i", err);
         return err;
     }
-
-    err = gpio_pin_interrupt_configure_dt(&detect_gpio, GPIO_INT_EDGE_BOTH);
-    if (err < 0) {
-        LOG_WRN("Failed to so configure interrupt for detection pin (%d)", err);
+#if HAS_POWER_DETECT_GPIO
+    err = setup_detect_pin(&power_detect_gpio, &power_detect_callback);
+    if (err) {
         return err;
     }
+#endif
 
 #endif // HAS_DETECT_GPIO
 
@@ -419,8 +446,12 @@ split_central_wired_set_status_callback(zmk_split_transport_central_status_chang
 }
 
 static struct zmk_split_transport_status split_central_wired_get_status() {
-    int detected = gpio_pin_get_dt(&detect_gpio);
-    if (detected > 0) {
+    bool detected = gpio_pin_get_dt(&detect_gpio) > 0;
+#if HAS_POWER_DETECT_GPIO
+    // Cable present (far TX idle-high) AND link powered (some half on USB)
+    detected = detected && gpio_pin_get_dt(&power_detect_gpio) > 0;
+#endif
+    if (detected) {
         return (struct zmk_split_transport_status){
             .available = true,
             .enabled = true, // Track this

@@ -18,6 +18,12 @@ properties:
       If your split includes support for an extra GPIO to detect presence of the split cable, set
       this to the GPIO pin used to detect the connection.
 
+  power-detect-gpios:
+    type: phandle-array
+    description: |
+      Optional second detect GPIO, only used together with detect-gpios. When set, the wired
+      transport is available only while both detect-gpios and power-detect-gpios are active.
+
   half-duplex:
     type: boolean
     description: "Experimental: Enable half-duplex protocol mode"
